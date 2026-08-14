@@ -1,27 +1,51 @@
-from openai import OpenAI
-import os
-from dotenv import load_dotenv
+from collections.abc import Iterator
 
-load_dotenv()
+from app.llm.openai_client import client
 
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
-def generate_answer(query, context):
-    prompt = f"""
-    Answer based on context only.
+SYSTEM_PROMPT = (
+    "Answer the user's question using only the provided context. "
+    "If the context is insufficient, say you do not have enough information."
+)
 
-    Context:
-    {context}
 
-    Question:
-    {query}
-    """
+def _build_messages(query: str, context: str) -> list[dict]:
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": f"Context:\n{context}\n\nQuestion:\n{query}",
+        },
+    ]
 
+
+def generate_answer(
+    query: str,
+    context: str,
+    model: str = "gpt-4o-mini",
+    temperature: float = 0.2,
+) -> str:
     response = client.chat.completions.create(
-        model="gpt-4o-mini",
-        messages=[
-            {"role": "user", "content": prompt}
-        ]
+        model=model,
+        temperature=temperature,
+        messages=_build_messages(query, context),
     )
+    return response.choices[0].message.content or ""
 
-    return response.choices[0].message.content
+
+def generate_answer_stream(
+    query: str,
+    context: str,
+    model: str = "gpt-4o-mini",
+    temperature: float = 0.2,
+) -> Iterator[str]:
+    stream = client.chat.completions.create(
+        model=model,
+        temperature=temperature,
+        messages=_build_messages(query, context),
+        stream=True,
+    )
+    for chunk in stream:
+        delta = chunk.choices[0].delta.content
+        if delta:
+            yield delta

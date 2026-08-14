@@ -1,70 +1,128 @@
+# DocAI — RAG Playground
 
-📄 Enterprise Knowledge Assistant (RAG System)
+A playground for **Retrieval-Augmented Generation**. Upload PDFs, Markdown, or text, then ask questions grounded in those documents. Tune retrieval (hybrid search, rerank, cache, models) and **A/B compare** two configs on the same question.
 
-A production-ready Retrieval-Augmented Generation (RAG) system that enables users to upload documents and query them using natural language. The system performs semantic search over documents and generates context-aware answers using LLMs.
+The UI is a three-panel lab: **Documents** · **Chat** · **Playground**.
 
-
-🚀 Features
-📂 Upload PDFs / documents
-✂️ Intelligent text chunking
-🔎 Semantic search using vector embeddings
-🧠 Context-aware answer generation (RAG)
-⚡ Streaming-ready architecture (LLM responses)
-🧩 Multi-tenant support
-🚀 Redis caching for performance
-🐳 Fully containerized (Docker)
-
-
-Client → FastAPI → RAG Pipeline
-                     ↓
-        ┌──────── Embeddings (OpenAI)
+```
+Browser (Vite/React)
         │
-        ├── Qdrant (Vector DB)
-        │
-        ├── Redis (Caching)
-        │
-        └── LLM (Answer Generation)
+        ▼
+FastAPI  →  OpenAI embeddings + chat
+        →  Qdrant Cloud (vectors)
+        →  Upstash Redis (answer cache)
+```
 
+## Features
 
-⚙️ Tech Stack
- - Backend: FastAPI
- - Vector DB: Qdrant
- - Cache: Redis
- - Database: PostgreSQL (metadata / extensibility)
- - Embeddings & LLM: OpenAI API
- - Containerization: Docker
+- Upload **PDF / TXT / MD**, chunk, embed (`text-embedding-3-small`), store in Qdrant
+- Tenant / workspace isolation (`tenant_id` on every chunk)
+- Hybrid retrieval: dense vectors + **BM25**, fused with RRF
+- Optional **CrossEncoder rerank** (`ms-marco-MiniLM-L-6-v2`)
+- Streaming answers with source citations and debug timings
+- Redis cache keyed by tenant + query + full RAG config
+- Presets: Balanced, Precise, Broad, Vector only, Fast cached
+- **A/B compare**: same question, two pipelines, overlap + latency stats
+- Dark-mode playground UI
 
+## Tech stack
 
-🧠 How It Works
-1️⃣ Ingestion Pipeline
-1. Upload PDF/document via API
-2. Extract text
-3. Split into chunks
-4. Generate embeddings using OpenAI
-5. Store in Qdrant with metadata
-    Document → Chunks → Embeddings → Qdrant
+| Layer | Choice |
+| --- | --- |
+| API | FastAPI + Uvicorn |
+| UI | React + TypeScript + Vite |
+| Embeddings & LLM | OpenAI (`text-embedding-3-small`, `gpt-4o-mini` / `gpt-4o` / `gpt-4.1-mini`) |
+| Vector DB | Qdrant Cloud (local Qdrant optional fallback) |
+| Cache | Upstash Redis TLS (local Redis optional fallback) |
+| Rerank | sentence-transformers CrossEncoder (lazy-loaded) |
 
-2️⃣ Query Pipeline
-1. User sends query
-2. Query is embedded
-3. Vector search performed in Qdrant
-4. Top-k relevant chunks retrieved
-5. Context passed to LLM
-6. Final answer generated
-    Query → Embedding → Retrieval → Context → LLM → Answer    
+There is **no PostgreSQL**. Document metadata lives on Qdrant payloads.
 
-3️⃣ Hybrid Search (Current Implementation)
-- Semantic (vector) search using embeddings
-- Lightweight keyword boosting for relevance    
+## How it works
 
-4️⃣ Multi-Tenant Support
-Each document is tagged with:   tenant_id
-All queries are filtered by tenant, ensuring:
-- Data isolation
-- Scalability for multiple users/orgs
+**Ingest:** file → extract text → recursive chunk (size + overlap) → embed → upsert into Qdrant with `tenant_id`, `source`, `chunk_index`.
 
-5️⃣ Caching (Redis)
-Used for:
- - Query result caching
- - Reducing repeated LLM calls
- - Improving latency
+**Query:** embed the question → retrieve `top_k` (vector-only or hybrid BM25 + vector) → optionally rerank → keep `final_k` chunks → LLM answers from that context. Streaming chat appends a JSON metadata trailer after tokens.
+
+**A/B compare:** runs the last chat question through two `RagConfig`s and reports source overlap, unique chunks, timing delta, and whether answers match.
+
+## Playground knobs
+
+| Knob | Meaning |
+| --- | --- |
+| `top_k` | Candidates from search |
+| `final_k` | Chunks sent to the LLM |
+| Hybrid + BM25 weight | Mix semantic search with keyword match (0 = vector-heavy) |
+| Rerank | Reorder candidates with a CrossEncoder |
+| Temperature / model | Generation style and OpenAI chat model |
+| Redis cache | Reuse identical tenant + query + config |
+
+**Using A/B:** ask a question in chat → pick Config A and Config B (presets or current knobs) → Run A/B compare. Turn cache off while comparing so one side is not a cached hit.
+
+## Run locally
+
+You need Python 3.12+ (3.14 works via `py -3` on Windows), Node 18+, and keys in `.env`. Cloud Qdrant + Upstash are the intended backends — you do **not** need local Docker for those.
+
+### 1. Backend
+
+```powershell
+# from repo root
+copy env.example .env
+# fill OPENAI_API_KEY, QDRANT_URL, QDRANT_API_KEY, REDIS_URL
+
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+- Health: http://127.0.0.1:8000/health
+- Swagger: http://127.0.0.1:8000/docs
+
+### 2. Frontend
+
+```powershell
+cd frontend
+copy .env.example .env
+# VITE_API_URL=http://127.0.0.1:8000
+
+npm install
+npm run dev
+```
+
+Open http://127.0.0.1:5173/
+
+### Optional local Qdrant / Redis
+
+If `QDRANT_URL` / `REDIS_URL` are unset, the API falls back to `localhost:6333` and `localhost:6379`. You can start those with `docker-compose.yml`.
+
+## Environment
+
+Copy `env.example` → `.env` (gitignored). Never commit real keys.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | yes | Embeddings + chat |
+| `QDRANT_URL` | yes (cloud) | Qdrant Cloud cluster URL |
+| `QDRANT_API_KEY` | yes (cloud) | Qdrant API key |
+| `REDIS_URL` | yes (cloud) | Upstash Redis `rediss://…` |
+| `VITE_API_URL` | frontend | API base URL (default `http://127.0.0.1:8000`) |
+
+app/
+  api/routes.py          HTTP endpoints
+  core/                  settings, Redis client
+  db/                    Qdrant + document list/delete
+  ingestion/             extract, chunk, embed
+  llm/                   OpenAI chat
+  models/                RagConfig and API schemas
+  retrieval/             hybrid search, rerank, pipeline, presets, compare
+frontend/                React playground UI
+env.example              Backend env template
+```
+
+## Notes
+
+- First **rerank** query downloads the CrossEncoder weights and can be slow.
+- Cache keys include the full config, so changing a slider forces a fresh run.
+- Re-upload under the same tenant + filename **adds** chunks unless you delete first.
+- Deploy (Docker, CORS for a public origin, host env vars) is the next phase — not wired yet.

@@ -35,6 +35,13 @@ logs/
 *.pem
 *.key
 
+# Frontend
+node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
 # Jupyter
 .ipynb_checkpoints/
 
